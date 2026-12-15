@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coaster Lab</title>
+<style>
+:root{--bg:#f7f8fa;--fg:#14202b;--muted:#5d6b78;--line:#d3dae1;--track:#1f5f8b;--bad:#d9480f;--car:#14202b}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1720;--fg:#e8eef4;--muted:#93a3b2;--line:#2a3846;--track:#6cb4e4;--bad:#ff8a4c;--car:#e8eef4}}
+body{margin:0 auto;padding:18px;max-width:940px;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+h1{font-size:26px;margin:0 0 4px}p{margin:0 0 12px;color:var(--muted);max-width:70ch}
+canvas{width:100%;display:block;border:1px solid var(--line);border-radius:6px;margin:8px 0;touch-action:none}
+.row{display:flex;flex-wrap:wrap;gap:18px;align-items:center}
+label{display:flex;gap:8px;align-items:center}
+button{font:inherit;padding:6px 16px;border:1px solid var(--fg);background:var(--fg);color:var(--bg);border-radius:4px;cursor:pointer}
+#stats{color:var(--muted);min-height:3em}
+</style>
+</head>
+<body>
+<h1>Coaster Lab</h1>
+<p>Drag the dots to reshape the track. Double-click empty space to add a point; double-click a dot to remove it. The car is simulated with gravity and rolling friction, and the charts show how fast it goes and how many g's the rider feels.</p>
+<div class="row">
+  <button id="run">Run</button>
+  <label>Start speed <input id="v0" type="range" min="0" max="15" step="0.5" value="2"><span id="v0t"></span></label>
+  <label>Friction <input id="mu" type="range" min="0" max="0.05" step="0.005" value="0.01"><span id="mut"></span></label>
+</div>
+<canvas id="track" width="900" height="320"></canvas>
+<canvas id="plots" width="900" height="280"></canvas>
+<div id="stats"></div>
+
+<script>
+// ---- Settings (change these and see what happens) ---------------------------
+const g = 9.81;
+const G_MAX = 5, G_MIN = -1;   // rough comfort limits in g's. Look up a real standard and cite it in the README.
+const WORLD_W = 200, WORLD_H = 70, PAD = 30, T_MAX = 60;
+
+let pts = [[0,40],[40,8],[80,28],[115,6],[150,18],[190,6]];   // track control points (x, height) in meters
+let T, rec = [], status = '', playT = 0, playing = false, last = 0, drag = -1;
+
+const $ = id => document.getElementById(id);
+const tc = $('track'), pc = $('plots'), tx = tc.getContext('2d'), px = pc.getContext('2d');
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const sx = x => PAD + x / WORLD_W * (tc.width - 2 * PAD);
+const sy = y => tc.height - PAD - y / WORLD_H * (tc.height - 2 * PAD);
+
+// ---- 1. Smooth track: monotone cubic through the points ---------------------
+function buildTrack() {
+  pts.sort((a, b) => a[0] - b[0]);
+  const n = pts.length, x = pts.map(p => p[0]), y = pts.map(p => p[1]), d = [], m = [];
+  for (let k = 0; k < n - 1; k++) d[k] = (y[k+1] - y[k]) / (x[k+1] - x[k]);
+  m[0] = d[0]; m[n-1] = d[n-2];
+  for (let k = 1; k < n - 1; k++) m[k] = d[k-1] * d[k] > 0 ? (d[k-1] + d[k]) / 2 : 0;
+  for (let k = 0; k < n - 1; k++) {
+    if (d[k] === 0) { m[k] = m[k+1] = 0; continue; }
+    const a = m[k] / d[k], b = m[k+1] / d[k], s = a*a + b*b;
+    if (s > 9) { const t = 3 / Math.sqrt(s); m[k] = t*a*d[k]; m[k+1] = t*b*d[k]; }
+  }
+  const N = 800, X = [], Y = [], S = [0], SL = [], SIN = [], COS = [], K = [];
+  let seg = 0;
+  for (let i = 0; i <= N; i++) {
+    const xi = x[0] + (x[n-1] - x[0]) * i / N;
+    while (seg < n - 2 && xi > x[seg+1]) seg++;
+    const h = x[seg+1] - x[seg], t = (xi - x[seg]) / h, t2 = t*t, t3 = t2*t;
+    X.push(xi);
+    Y.push((2*t3-3*t2+1)*y[seg] + (t3-2*t2+t)*h*m[seg] + (-2*t3+3*t2)*y[seg+1] + (t3-t2)*h*m[seg+1]);
+  }
+  for (let i = 0; i <= N; i++) {
+    const a = Math.max(i-1, 0), b = Math.min(i+1, N);
+    SL.push((Y[b] - Y[a]) / (X[b] - X[a]));
+    if (i > 0) S.push(S[i-1] + Math.hypot(X[i]-X[i-1], Y[i]-Y[i-1]));
+  }
+  for (let i = 0; i <= N; i++) {
+    const a = Math.max(i-1, 0), b = Math.min(i+1, N), c = SL[i];
+    SIN.push(c / Math.hypot(1, c)); COS.push(1 / Math.hypot(1, c));
+    K.push((SL[b] - SL[a]) / (X[b] - X[a]) / Math.pow(1 + c*c, 1.5));   // curvature: + in valleys, - on hills
+  }
+  T = { X, Y, S, SIN, COS, K };
+}
+
+// ---- 2. Physics: step the car along the track -------------------------------
+// tangential: a = -g (sin(theta) + mu cos(theta));  felt g's: G = cos(theta) + v^2 * curvature / g
+function simulate() {
+  const mu = +$('mu').value, v0 = +$('v0').value, dt = 0.002, end = T.S[T.S.length - 1];
+  let s = 0, v = v0, t = 0, i = 0, step = 0;
+  rec = []; status = 'ran out of time (rolling back and forth)';
+  while (t < T_MAX) {
+    while (i < T.S.length - 2 && T.S[i+1] < s) i++;
+    while (i > 0 && T.S[i] > s) i--;
+    const f = (s - T.S[i]) / (T.S[i+1] - T.S[i]);
+    const at = k => T[k][i] + (T[k][i+1] - T[k][i]) * f;
+    const sn = at('SIN'), cs = at('COS');
+    if (step++ % 10 === 0) rec.push({ t, x: at('X'), y: at('Y'), v, G: cs + v*v*at('K') / g });
+    v += -g * (sn + (Math.abs(v) > 0.01 ? Math.sign(v) * mu * cs : 0)) * dt;
+    s += v * dt; t += dt;
+    if (s >= end) { status = 'finished the track'; break; }
+    if (s <= 0 && v <= 0) { status = 'rolled back to the start'; break; }
+  }
+  const Gs = rec.map(r => r.G), air = rec.filter(r => r.G < 0).length * 0.02;
+  const bad = rec.filter(r => r.G > G_MAX || r.G < G_MIN).length;
+  $('stats').textContent = `Car ${status}. Top speed ${Math.max(...rec.map(r => r.v)).toFixed(1)} m/s ` +
+    `(${(Math.max(...rec.map(r => r.v)) * 2.237).toFixed(0)} mph). Peak ${Math.max(...Gs).toFixed(1)} g, lowest ${Math.min(...Gs).toFixed(1)} g. ` +
+    `Airtime ${air.toFixed(1)} s. ` + (bad ? `Unsafe g-forces at ${bad} points (shown in orange).` : 'All g-forces within limits.');
+}
+
+// ---- 3. Drawing -------------------------------------------------------------
+function drawPlot(top, h, key, lo, hi, title, limits) {
+  const W = pc.width, y = v => top + h - (v - lo) / (hi - lo) * h;
+  px.strokeStyle = css('--line'); px.fillStyle = css('--muted'); px.font = '12px system-ui'; px.lineWidth = 1;
+  px.strokeRect(PAD, top, W - 2*PAD, h); px.fillText(title, PAD + 6, top + 14);
+  limits.forEach(([v, label, bad]) => {
+    px.strokeStyle = bad ? css('--bad') : css('--line'); px.setLineDash([4, 4]);
+    px.beginPath(); px.moveTo(PAD, y(v)); px.lineTo(W - PAD, y(v)); px.stroke(); px.setLineDash([]);
+    px.fillStyle = bad ? css('--bad') : css('--muted'); px.fillText(label, W - PAD - 70, y(v) - 3);
+  });
+  px.strokeStyle = css('--track'); px.lineWidth = 2; px.beginPath();
+  rec.forEach((r, k) => { const X = PAD + r.x / WORLD_W * (W - 2*PAD); k ? px.lineTo(X, y(r[key])) : px.moveTo(X, y(r[key])); });
+  px.stroke(); px.lineWidth = 1;
+}
+
+function draw() {
+  const col = css('--track'), W = tc.width, H = tc.height;
+  tx.clearRect(0, 0, W, H); px.clearRect(0, 0, pc.width, pc.height);
+  tx.strokeStyle = css('--line'); tx.beginPath(); tx.moveTo(PAD, sy(0)); tx.lineTo(W - PAD, sy(0)); tx.stroke();
+  tx.fillStyle = css('--muted'); tx.font = '12px system-ui'; tx.fillText('ground (0 m)   height scale: 0 to 70 m', PAD, H - 8);
+  tx.strokeStyle = col; tx.lineWidth = 3; tx.beginPath();
+  T.X.forEach((x, i) => i ? tx.lineTo(sx(x), sy(T.Y[i])) : tx.moveTo(sx(x), sy(T.Y[i]))); tx.stroke();
+  tx.fillStyle = css('--bad');
+  rec.filter(r => r.G > G_MAX || r.G < G_MIN).forEach(r => { tx.beginPath(); tx.arc(sx(r.x), sy(r.y), 4, 0, 7); tx.fill(); });
+  pts.forEach(p => { tx.fillStyle = css('--bg'); tx.strokeStyle = col; tx.lineWidth = 2; tx.beginPath(); tx.arc(sx(p[0]), sy(p[1]), 7, 0, 7); tx.fill(); tx.stroke(); });
+
+  drawPlot(8, 120, 'v', 0, Math.max(10, ...rec.map(r => r.v)) * 1.1, 'Speed (m/s)', []);
+  drawPlot(146, 126, 'G', Math.min(-2, ...rec.map(r => r.G)) - .3, Math.max(6, ...rec.map(r => r.G)) + .3, "Felt g-force (1 g = standing still)",
+    [[G_MAX, `limit ${G_MAX}`, true], [G_MIN, `limit ${G_MIN}`, true], [0, 'airtime', false], [1, '1 g', false]]);
+
+  const r = rec[Math.min(rec.length - 1, Math.floor(playT / 0.02))];
+  if (r && (playing || playT > 0)) {
+    tx.fillStyle = css('--car'); tx.beginPath(); tx.arc(sx(r.x), sy(r.y) - 8, 8, 0, 7); tx.fill();
+    const X = PAD + r.x / WORLD_W * (pc.width - 2*PAD); px.strokeStyle = css('--car'); px.beginPath(); px.moveTo(X, 8); px.lineTo(X, 272); px.stroke();
+    tx.fillStyle = css('--fg'); tx.font = '13px system-ui'; tx.fillText(`t ${r.t.toFixed(1)} s   ${r.v.toFixed(1)} m/s   ${r.G.toFixed(1)} g`, PAD, 20);
+  }
+}
+
+function refresh() { buildTrack(); simulate(); playT = 0; playing = false; draw(); }
+function loop(now) {
+  if (playing) { playT += (now - last) / 1000; if (playT >= rec[rec.length - 1].t) playing = false; draw(); }
+  last = now; requestAnimationFrame(loop);
+}
+
+// ---- 4. Controls ------------------------------------------------------------
+const pos = e => { const r = tc.getBoundingClientRect(); return [(e.clientX - r.left) * tc.width / r.width, (e.clientY - r.top) * tc.height / r.height]; };
+const world = ([cx, cy]) => [Math.min(WORLD_W, Math.max(0, (cx - PAD) / (tc.width - 2*PAD) * WORLD_W)), Math.min(WORLD_H, Math.max(1, (tc.height - PAD - cy) / (tc.height - 2*PAD) * WORLD_H))];
+const hit = c => pts.findIndex(p => Math.hypot(sx(p[0]) - c[0], sy(p[1]) - c[1]) < 12);
+
+tc.addEventListener('pointerdown', e => { drag = hit(pos(e)); if (drag >= 0) tc.setPointerCapture(e.pointerId); });
+tc.addEventListener('pointermove', e => {
+  if (drag < 0) return;
+  const [x, y] = world(pos(e)), p = pts[drag];
+  const lo = drag > 0 ? pts[drag-1][0] + 2 : 0, hi = drag < pts.length - 1 ? pts[drag+1][0] - 2 : WORLD_W;
+  p[0] = Math.min(hi, Math.max(lo, x)); p[1] = y; refresh();
+});
+tc.addEventListener('pointerup', () => { drag = -1; });
+tc.addEventListener('dblclick', e => {
+  const c = pos(e), k = hit(c);
+  if (k >= 0) { if (pts.length > 3) pts.splice(k, 1); } else pts.push(world(c));
+  refresh();
+});
+$('run').onclick = () => { playT = 0.001; playing = true; };
+['v0', 'mu'].forEach(id => $(id).oninput = () => { $(id + 't').textContent = $(id).value; refresh(); });
+$('v0t').textContent = $('v0').value; $('mut').textContent = $('mu').value;
+refresh(); requestAnimationFrame(loop);
+</script>
+</body>
+</html>
