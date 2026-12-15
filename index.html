@@ -5,15 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Coaster Lab</title>
 <style>
-:root{--bg:#f7f8fa;--fg:#14202b;--muted:#5d6b78;--line:#d3dae1;--track:#1f5f8b;--bad:#d9480f;--car:#14202b}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1720;--fg:#e8eef4;--muted:#93a3b2;--line:#2a3846;--track:#6cb4e4;--bad:#ff8a4c;--car:#e8eef4}}
+:root{--bg:#f7f8fa;--fg:#14202b;--muted:#5d6b78;--line:#d3dae1;--track:#1f5f8b;--bad:#d9480f;--car:#14202b;--ok:#2f855a}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1720;--fg:#e8eef4;--muted:#93a3b2;--line:#2a3846;--track:#6cb4e4;--bad:#ff8a4c;--car:#e8eef4;--ok:#68d391}}
 body{margin:0 auto;padding:18px;max-width:940px;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
 h1{font-size:26px;margin:0 0 4px}p{margin:0 0 12px;color:var(--muted);max-width:70ch}
 canvas{width:100%;display:block;border:1px solid var(--line);border-radius:6px;margin:8px 0;touch-action:none}
 .row{display:flex;flex-wrap:wrap;gap:18px;align-items:center}
 label{display:flex;gap:8px;align-items:center}
 button{font:inherit;padding:6px 16px;border:1px solid var(--fg);background:var(--fg);color:var(--bg);border-radius:4px;cursor:pointer}
-#stats{color:var(--muted);min-height:3em}
+#stats,#check{color:var(--muted)}#stats{min-height:3em}
+select{font:inherit;padding:5px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:4px}
+#badge{padding:2px 10px;border:1px solid currentColor;border-radius:4px}
+.pass{color:var(--ok)}.fail{color:var(--bad)}#desc{color:var(--muted);margin:6px 0}
 </style>
 </head>
 <body>
@@ -21,12 +24,16 @@ button{font:inherit;padding:6px 16px;border:1px solid var(--fg);background:var(-
 <p>Drag the dots to reshape the track. Double-click empty space to add a point; double-click a dot to remove it. The car is simulated with gravity and rolling friction, and the charts show how fast it goes and how many g's the rider feels.</p>
 <div class="row">
   <button id="run">Run</button>
+  <select id="preset" aria-label="Choose a coaster"></select>
   <label>Start speed <input id="v0" type="range" min="0" max="15" step="0.5" value="2"><span id="v0t"></span></label>
   <label>Friction <input id="mu" type="range" min="0" max="0.05" step="0.005" value="0.01"><span id="mut"></span></label>
+  <strong id="badge"></strong>
 </div>
+<div id="desc"></div>
 <canvas id="track" width="900" height="320"></canvas>
 <canvas id="plots" width="900" height="280"></canvas>
 <div id="stats"></div>
+<div id="check"></div>
 
 <script>
 // ---- Settings (change these and see what happens) ---------------------------
@@ -34,7 +41,20 @@ const g = 9.81;
 const G_MAX = 5, G_MIN = -1;   // rough comfort limits in g's. Look up a real standard and cite it in the README.
 const WORLD_W = 200, WORLD_H = 70, PAD = 30, T_MAX = 60;
 
-let pts = [[0,40],[40,8],[80,28],[115,6],[150,18],[190,6]];   // track control points (x, height) in meters
+// Preset coasters: control points (x, height) in meters, start speed (m/s), friction. Each one except the starter passes the safety limits.
+const PRESETS = {
+  starter:   { name: 'Starter (can you fix it?)', v0: 2, mu: 0.01, pts: [[0,40],[40,8],[80,28],[115,6],[150,18],[190,6]],
+               desc: 'Valleys that are a bit too tight. Reshape the track until the badge says PASS.' },
+  family:    { name: 'Family Flyer', v0: 3, mu: 0.01, pts: [[0,22],[45,7],[100,15],[150,6],[195,9]],
+               desc: 'Low, gentle hills with no airtime. Smooth enough for any age.' },
+  camelback: { name: 'Classic Camelback', v0: 2, mu: 0.01, pts: [[0,36],[50,5.8],[100,23],[140,5],[175,13],[200,4.3]],
+               desc: 'A big first drop, then hills that get smaller as the car loses energy.' },
+  airtime:   { name: 'Airtime Hills', v0: 2, mu: 0.01, pts: [[0,37.6],[45,11.3],[85,28.2],[120,9.4],[155,22.6],[190,7.5]],
+               desc: 'Rolling hills that lift riders out of their seats without crossing the limit.' },
+  bigdrop:   { name: 'Big Drop', v0: 2, mu: 0.01, pts: [[0,61.4],[60,4.8],[130,26.9],[200,5.8]],
+               desc: 'A 56 m drop and the fastest ride here, spread out so the valley stays comfortable.' },
+};
+let pts = JSON.parse(JSON.stringify(PRESETS.starter.pts));
 let T, rec = [], status = '', playT = 0, playing = false, last = 0, drag = -1;
 
 const $ = id => document.getElementById(id);
@@ -43,26 +63,27 @@ const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).
 const sx = x => PAD + x / WORLD_W * (tc.width - 2 * PAD);
 const sy = y => tc.height - PAD - y / WORLD_H * (tc.height - 2 * PAD);
 
-// ---- 1. Smooth track: monotone cubic through the points ---------------------
+// ---- 1. Smooth track: natural cubic spline through the points (curvature changes gradually) ---------------------
 function buildTrack() {
   pts.sort((a, b) => a[0] - b[0]);
-  const n = pts.length, x = pts.map(p => p[0]), y = pts.map(p => p[1]), d = [], m = [];
-  for (let k = 0; k < n - 1; k++) d[k] = (y[k+1] - y[k]) / (x[k+1] - x[k]);
-  m[0] = d[0]; m[n-1] = d[n-2];
-  for (let k = 1; k < n - 1; k++) m[k] = d[k-1] * d[k] > 0 ? (d[k-1] + d[k]) / 2 : 0;
-  for (let k = 0; k < n - 1; k++) {
-    if (d[k] === 0) { m[k] = m[k+1] = 0; continue; }
-    const a = m[k] / d[k], b = m[k+1] / d[k], s = a*a + b*b;
-    if (s > 9) { const t = 3 / Math.sqrt(s); m[k] = t*a*d[k]; m[k+1] = t*b*d[k]; }
+  const n = pts.length, x = pts.map(p => p[0]), y = pts.map(p => p[1]);
+  // Solve for the second derivative M[k] at each point (natural ends: M = 0), so curvature has no jumps
+  const M = new Array(n).fill(0), cp = new Array(n).fill(0), dp = new Array(n).fill(0);
+  for (let k = 1; k < n - 1; k++) {
+    const h0 = x[k] - x[k-1], h1 = x[k+1] - x[k];
+    const A = h0, B = 2 * (h0 + h1), C = h1, R = 6 * ((y[k+1] - y[k]) / h1 - (y[k] - y[k-1]) / h0);
+    const den = B - A * cp[k-1];
+    cp[k] = C / den; dp[k] = (R - A * dp[k-1]) / den;
   }
+  for (let k = n - 2; k >= 1; k--) M[k] = dp[k] - cp[k] * M[k+1];
   const N = 800, X = [], Y = [], S = [0], SL = [], SIN = [], COS = [], K = [];
   let seg = 0;
   for (let i = 0; i <= N; i++) {
     const xi = x[0] + (x[n-1] - x[0]) * i / N;
     while (seg < n - 2 && xi > x[seg+1]) seg++;
-    const h = x[seg+1] - x[seg], t = (xi - x[seg]) / h, t2 = t*t, t3 = t2*t;
+    const h = x[seg+1] - x[seg], p = (x[seg+1] - xi) / h, q = (xi - x[seg]) / h;
     X.push(xi);
-    Y.push((2*t3-3*t2+1)*y[seg] + (t3-2*t2+t)*h*m[seg] + (-2*t3+3*t2)*y[seg+1] + (t3-t2)*h*m[seg+1]);
+    Y.push(p * y[seg] + q * y[seg+1] + ((p*p*p - p) * M[seg] + (q*q*q - q) * M[seg+1]) * h * h / 6);
   }
   for (let i = 0; i <= N; i++) {
     const a = Math.max(i-1, 0), b = Math.min(i+1, N);
@@ -100,6 +121,13 @@ function simulate() {
   $('stats').textContent = `Car ${status}. Top speed ${Math.max(...rec.map(r => r.v)).toFixed(1)} m/s ` +
     `(${(Math.max(...rec.map(r => r.v)) * 2.237).toFixed(0)} mph). Peak ${Math.max(...Gs).toFixed(1)} g, lowest ${Math.min(...Gs).toFixed(1)} g. ` +
     `Airtime ${air.toFixed(1)} s. ` + (bad ? `Unsafe g-forces at ${bad} points (shown in orange).` : 'All g-forces within limits.');
+  const ok = status === 'finished the track' && Math.max(...Gs) <= G_MAX && Math.min(...Gs) >= G_MIN;
+  $('badge').textContent = ok ? 'PASS: safe ride' : 'FAIL: ' + (status !== 'finished the track' ? 'car does not finish' : 'g-forces out of range');
+  $('badge').className = ok ? 'pass' : 'fail';
+  // Energy check: with no friction, speed at the lowest point = sqrt(v0^2 + 2 g (drop))
+  const dh = rec[0].y - Math.min(...rec.map(r => r.y)), pred = Math.sqrt(v0 * v0 + 2 * g * dh), sim = Math.max(...rec.map(r => r.v));
+  $('check').textContent = `Energy check: a ${dh.toFixed(1)} m drop should give ${pred.toFixed(1)} m/s with no friction (v = \u221A(v\u2080\u00B2 + 2g\u0394h)). Simulated top speed: ${sim.toFixed(1)} m/s` +
+    (mu === 0 ? (Math.abs(pred - sim) < 0.3 ? ' \u2713 matches.' : ' \u2717 does not match, so something is wrong.') : ' (friction removes energy, so it should come out lower).');
 }
 
 // ---- 3. Drawing -------------------------------------------------------------
@@ -156,18 +184,28 @@ tc.addEventListener('pointermove', e => {
   if (drag < 0) return;
   const [x, y] = world(pos(e)), p = pts[drag];
   const lo = drag > 0 ? pts[drag-1][0] + 2 : 0, hi = drag < pts.length - 1 ? pts[drag+1][0] - 2 : WORLD_W;
-  p[0] = Math.min(hi, Math.max(lo, x)); p[1] = y; refresh();
+  p[0] = Math.min(hi, Math.max(lo, x)); p[1] = y; markCustom(); refresh();
 });
 tc.addEventListener('pointerup', () => { drag = -1; });
 tc.addEventListener('dblclick', e => {
   const c = pos(e), k = hit(c);
   if (k >= 0) { if (pts.length > 3) pts.splice(k, 1); } else pts.push(world(c));
-  refresh();
+  markCustom(); refresh();
 });
 $('run').onclick = () => { playT = 0.001; playing = true; };
 ['v0', 'mu'].forEach(id => $(id).oninput = () => { $(id + 't').textContent = $(id).value; refresh(); });
 $('v0t').textContent = $('v0').value; $('mut').textContent = $('mu').value;
-refresh(); requestAnimationFrame(loop);
+const markCustom = () => { $('preset').value = 'custom'; $('desc').textContent = 'Your own design. Aim for a PASS badge.'; };
+const sel = $('preset');
+Object.entries(PRESETS).forEach(([k, p]) => sel.add(new Option(p.name, k)));
+sel.add(new Option('Custom (your design)', 'custom'));
+sel.onchange = () => {
+  const p = PRESETS[sel.value]; if (!p) return;
+  pts = JSON.parse(JSON.stringify(p.pts)); $('v0').value = p.v0; $('mu').value = p.mu;
+  $('v0t').textContent = p.v0; $('mut').textContent = p.mu; $('desc').textContent = p.desc; refresh();
+};
+sel.onchange();
+requestAnimationFrame(loop);
 </script>
 </body>
 </html>
