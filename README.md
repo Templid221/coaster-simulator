@@ -2,7 +2,7 @@
 
 An interactive web simulator where you shape a coaster's hills and drops, watch a car ride it, and see the speed and the g-forces a rider would feel. It checks each design against safety limits and compares the model with real coasters (X2, Tatsu, and Falcon's Flight).
 
-**Live demo:** [add your Vercel link here]
+**Live demo:** https://coaster-simulator.vercel.app/ 
 
 <!-- Optional: add a screenshot here, e.g. ![Coaster Lab](screenshots/starter.png) -->
 
@@ -100,4 +100,4 @@ HTML, CSS, and JavaScript (canvas).
 
 - Loops and turns, using a 3D parametric track
 - A "challenge mode," such as the most airtime within the g-limits
-- Coloring the track by speed or g-force
+- Coloring the track by speed or g-force# night-patrol
