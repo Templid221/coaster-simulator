@@ -40,7 +40,7 @@ select{font:inherit;padding:5px;background:var(--bg);color:var(--fg);border:1px 
 <script>
 // ---- Settings (change these and see what happens) ---------------------------
 const g = 9.81;
-const G_MAX = 5, G_MIN = -1;   // rough comfort limits in g's. Look up a real standard and cite it in the README.
+const G_MAX = 5, G_MIN = -1;   // simplified limits in g's chosen by the author. The real standard (ASTM F2291, Section 7) uses limits that depend on duration.
 const WORLD_W = 200, PAD = 30, T_MAX = 60;
 let WORLD_H = 70;   // vertical scale in meters (a real-coaster preset can change it)
 
@@ -63,7 +63,7 @@ const PRESETS = {
                desc: 'Published: 170 ft tall, 62 mph. Same friction and drag as X2, so nothing was tuned on this one. How close does it get, and why might it differ?' },
   falcon:    { name: 'Real: Falcon\u2019s Flight (launched)', v0: 53.2, mu: 0.01, drag: 0.00097, worldH: 200, real: 155,
                pts: [[0,195],[35,150],[70,60],[105,12],[135,3],[170,14],[200,30]],
-               desc: 'Published: 195 m tall, 155 mph. Set the launch speed to 0 and gravity alone gets only to about 120 mph. The launch supplies the rest (53 m/s here is the amount needed to match, not a published number). Fails the g-force badge because the model\u2019s track is too short for a gentle pull-out.' },
+               desc: 'Published: 195 m total elevation change (163 m tall hill), 155 mph. Set the launch speed to 0 and gravity alone gets only to about 120 mph. The launch supplies the rest (53 m/s here is the amount needed to match, not a published number). Fails the g-force badge because the model\u2019s track is too short for a gentle pull-out.' },
 };
 let pts = JSON.parse(JSON.stringify(PRESETS.starter.pts));
 let T, rec = [], status = '', playT = 0, playing = false, last = 0, drag = -1;
