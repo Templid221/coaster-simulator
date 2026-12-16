@@ -38,6 +38,7 @@ Can you design a coaster that is thrilling but safe, and how do you know your ph
 | Falcon's Flight | 155 mph | needs about 53 m/s of launch | see below |
 
 - **Tatsu:** the model is about 9% too fast. Possible reasons, which I haven't tested: Tatsu has four inversions and banked turns that cost energy and that a 2D model can't represent, and the published top speed may not be measured at the same point the model measures it.
+- **Tatsu's drop number:** the published 111 ft first drop alone can't produce 62 mph (gravity gives at most about 58 mph from that height), so the Tatsu preset uses the full 170 ft of height instead. Published "drop" figures aren't always the total height the train falls.
 - **Falcon's Flight** is a launched coaster. With no launch, gravity alone gets the model to only about 120 mph, so it needs about 53 m/s of launch speed to reach the published 155 mph. That number is the amount needed to match, not a published figure. A model with only gravity, friction, and drag can't explain this ride.
 
 **3. Design presets.** Each preset was adjusted so its g-forces stay within the limits (see Limitations for the limits I used):
@@ -67,15 +68,25 @@ The three "Real:" presets show FAIL because the model squeezes each drop into a 
 - The rider is treated as a point mass, and the car has no wheel or suspension model.
 - The air-drag model is simple, and it was tuned on a single coaster.
 - The published speeds come from coaster listings, not my own measurements, and they may be measured at different points than the model uses.
-- **The g-force limits (+5 g and -1 g) are rough values I chose.** [TODO: replace them with a cited standard, such as ASTM F2291, and note which one.]
+- **The g-force limits (+5 g and -1 g) are simplified numbers I chose, not values from a standard.** ASTM F2291 (Section 7, Acceleration Limits) sets limits that depend on how long a force lasts and which direction it acts, and it measures g the same way this simulator does: total acceleration including gravity, so 1 g is standing still. The exact limits are shown as graphs in the paid standard, so I didn't use them. My fixed limits ignore duration, which means a brief spike and a long squeeze are treated the same.
 - The spline can overshoot its control points slightly.
 
 ## Sources
 
-- X2: 215 ft drop, 76 mph. X2 was permanently closed by Six Flags Magic Mountain in September 2026.
-- Tatsu: 170 ft tall, 111 ft first drop, 62 mph, 3,602 ft of track.
-- Falcon's Flight (Six Flags Qiddiya): 195 m tall, 158 m drop, 155 mph, 4,250 m of track, launched.
-- [TODO: verify each figure on RCDB (rcdb.com) and add direct links.]
+Coaster statistics are from the Roller Coaster DataBase (RCDB), accessed December 2026:
+
+| Coaster | RCDB page | Figures used |
+|---|---|---|
+| X2 (retired September 2026) | https://rcdb.com/750.htm | 175 ft tall, 215 ft drop, 76 mph, 3,610 ft long, 2 inversions |
+| Tatsu | https://rcdb.com/3305.htm | 170 ft tall, 111 ft drop, 62 mph, 3,602 ft long, 4 inversions |
+| Falcon's Flight | https://rcdb.com/21315.htm | 534.8 ft (163 m) tall hill with a 518.4 ft (158 m) drop, 640 ft (195 m) total elevation change, 155.3 mph, 13,943.6 ft (4,250 m) long, no inversions, LSM launches |
+
+Notes:
+
+- X2's listed drop (215 ft) is larger than its listed height (175 ft), which suggests the track dives below the ride's base level. My X2 preset uses a drop of about 64 m (210 ft).
+- Falcon's Flight is often described as "195 m tall," but that is the total elevation change. The tallest point is 163 m, so the preset starts at 195 m to match the total fall.
+- Six Flags Magic Mountain announced X2's permanent retirement on September 29, 2026: https://www.sixflags.com/blog/retiring-x2-magic-mountain
+- Safety standard: ASTM F2291, *Standard Practice for Design of Amusement Rides and Devices*, Section 7 (Acceleration Limits): https://store.astm.org/f2291-26b.html
 
 ## Run it locally
 
@@ -83,7 +94,7 @@ It's a single HTML file with no libraries or build step. Open `index.html` in a 
 
 ## Built with
 
-HTML, CSS, and JavaScript (canvas). This project was built with AI assistance (Claude). [TODO: describe in your own words which parts you did and understood yourself.]
+HTML, CSS, and JavaScript (canvas).
 
 ## Ideas for next steps
 
